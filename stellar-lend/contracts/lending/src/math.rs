@@ -2,6 +2,8 @@
 
 use soroban_sdk::contracterror;
 
+use crate::rounding_strategy::SECONDS_PER_YEAR;
+
 /// Basis points scale (100% = 10,000 bps).
 pub const BPS_SCALE: u32 = 10_000;
 
@@ -41,6 +43,40 @@ pub fn split_interest_by_reserve_factor(
         .ok_or(MathError::NegativeResult)?;
 
     Ok((depositor_yield, reserve_cut))
+}
+
+/// Maximum supported APR, expressed in basis points (1000% APR).
+pub const MAX_RATE_BPS: i128 = 100_000;
+
+/// Compute accrued interest for a principal amount over a time interval.
+///
+/// The result uses an annualized denominator derived from the shared
+/// `SECONDS_PER_YEAR` constant and rounds upward so that positive inputs
+/// always produce at least one unit of interest.
+#[inline]
+pub fn compute_compound_interest(
+    principal: i128,
+    rate_bps: i128,
+    elapsed_seconds: u64,
+) -> Result<i128, MathError> {
+    if principal < 0 || rate_bps < 0 {
+        return Err(MathError::OutOfRange);
+    }
+    if principal == 0 || rate_bps == 0 || elapsed_seconds == 0 {
+        return Ok(0);
+    }
+
+    let amount = principal
+        .checked_mul(rate_bps)
+        .ok_or(MathError::Overflow)?
+        .checked_mul(elapsed_seconds as i128)
+        .ok_or(MathError::Overflow)?;
+
+    let denominator = (SECONDS_PER_YEAR as i128)
+        .checked_mul(BPS_SCALE as i128)
+        .ok_or(MathError::Overflow)?;
+
+    checked_mul_div_ceil(amount, 1, denominator)
 }
 
 /// Multiply `a * b` then divide by `c`, rounding toward negative infinity.
@@ -94,6 +130,18 @@ mod tests {
             split_interest_by_reserve_factor(1_000, BPS_SCALE + 1),
             Err(MathError::OutOfRange)
         );
+    }
+
+    #[test]
+    fn compound_interest_rounds_up_for_positive_inputs() {
+        let interest = compute_compound_interest(1, 1, 1).unwrap();
+        assert_eq!(interest, 1);
+    }
+
+    #[test]
+    fn compound_interest_uses_the_shared_year_length() {
+        let interest = compute_compound_interest(1_000, 10_000, SECONDS_PER_YEAR).unwrap();
+        assert_eq!(interest, 1_000);
     }
 
     #[test]
